@@ -1,0 +1,73 @@
+{
+  "name": "@sabbaghpierre/opencode-claude-usage",
+  "version": "0.1.0",
+  "description": "OpenCode v2 plugin: Claude Pro/Max subscription usage (5-hour and weekly limits) in the TUI sidebar, with reset countdowns.",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v2",
+    "claude",
+    "claude-code",
+    "anthropic",
+    "usage",
+    "quota",
+    "rate-limit",
+    "tui"
+  ],
+  "license": "MIT",
+  "author": "sabbaghpierre",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sabbaghpierre/opencode-claude-usage.git"
+  },
+  "homepage": "https://github.com/sabbaghpierre/opencode-claude-usage#readme",
+  "bugs": {
+    "url": "https://github.com/sabbaghpierre/opencode-claude-usage/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./dist/tui.js",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:tui": "node scripts/build-tui.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.3.2"
+  },
+  "peerDependencies": {
+    "@opencode/theme": ">=2.3.2",
+    "@opentui/core": ">=0.8.4",
+    "@opentui/solid": ">=0.8.4",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/theme": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.7",
+    "@babel/preset-typescript": "^7.29.7",
+    "@opencode/plugin": "2.3.2",
+    "@opencode/theme": "2.3.2",
+    "@opentui/core": "0.8.4",
+    "@opentui/solid": "0.8.4",
+    "@types/babel__core": "^7.20.5",
+    "@types/node": "^24.12.2",
+    "babel-preset-solid": "^1.9.16",
+    "solid-js": "1.9.17",
+    "typescript": "^5.9.3"
+  }
+}
