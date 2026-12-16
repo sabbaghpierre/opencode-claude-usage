@@ -17,10 +17,10 @@ const [state, setState] = createSignal({});
 /** Re-rendered every 30s so the age and reset countdowns stay honest. */
 const [tick, setTick] = createSignal(Date.now());
 const BAR_CELLS = 10;
-const LABEL_WIDTH = 5;
+const LABEL_WIDTH = 8;
 const PERCENT_WIDTH = 3;
-const RESET_WIDTH = 5;
-const LINE_WIDTH = LABEL_WIDTH + BAR_CELLS + 1 + PERCENT_WIDTH + 1 + 1 + RESET_WIDTH;
+/** Set from the `resetFormat` option: "countdown" (4h48m) or "time" (5:10pm). */
+let resetFormat = "countdown";
 
 /** Colours the whole row once usage reaches the warning or critical threshold. */
 function toneFor(window, theme) {
@@ -47,6 +47,26 @@ function countdown(resetsAt, now) {
   if (hours > 0) return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
   return `${minutes}m`;
 }
+
+/** "5:10pm" today, "Sat 3pm" on a later day. */
+function resetTime(resetsAt, now) {
+  if (!resetsAt) return "";
+  const target = new Date(resetsAt);
+  if (Number.isNaN(target.getTime())) return "";
+  const hours = target.getHours();
+  const minutes = target.getMinutes();
+  const clock = `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}${hours < 12 ? "am" : "pm"}`;
+  if (target.toDateString() === new Date(now).toDateString()) return clock;
+  return `${target.toLocaleDateString("en-US", {
+    weekday: "short"
+  })} ${clock}`;
+}
+
+/** Right-hand column: credit amounts, or the reset in the configured format. */
+function rightText(window, now) {
+  if (window.detail) return window.detail;
+  return resetFormat === "time" ? resetTime(window.resetsAt, now) : countdown(window.resetsAt, now);
+}
 function age(fetchedAt, now) {
   const seconds = Math.max(0, Math.round((now - fetchedAt) / 1000));
   if (seconds < 45) return "";
@@ -61,7 +81,7 @@ function Row(props) {
   const theme = () => context.theme;
   const filled = () => cells(props.window.percent);
   const bar = () => "█".repeat(filled()) + "░".repeat(BAR_CELLS - filled());
-  const reset = () => countdown(props.window.resetsAt, tick());
+  const right = () => rightText(props.window, tick());
   const tone = () => toneFor(props.window, theme());
   return (() => {
     var _el$ = _$createElement("box"),
@@ -77,7 +97,7 @@ function Row(props) {
     _$insert(_el$2, () => props.window.label.padEnd(LABEL_WIDTH));
     _$insert(_el$3, bar);
     _$insert(_el$4, () => ` ${String(Math.round(props.window.percent)).padStart(PERCENT_WIDTH)}%`);
-    _$insert(_el$5, () => ` ${reset().padStart(RESET_WIDTH)}`);
+    _$insert(_el$5, () => ` ${right().padStart(props.rightWidth)}`);
     _$effect(_p$ => {
       var _v$ = tone() ?? theme().text.muted,
         _v$2 = tone() ?? theme().text.base,
@@ -101,6 +121,9 @@ function Panel(props) {
   const context = usePlugin();
   const snapshot = () => state().snapshot;
   const fresh = () => snapshot() ? age(snapshot().fetchedAt, tick()) : "";
+  const windows = () => snapshot()?.windows ?? [];
+  const rightWidth = () => Math.max(5, ...windows().map(window => rightText(window, tick()).length));
+  const lineWidth = () => LABEL_WIDTH + BAR_CELLS + 1 + PERCENT_WIDTH + 1 + 1 + rightWidth();
   return (() => {
     var _el$6 = _$createElement("box"),
       _el$7 = _$createElement("box"),
@@ -131,15 +154,18 @@ function Panel(props) {
           get children() {
             return [(() => {
               var _el$10 = _$createElement("text");
-              _$insertNode(_el$10, _$createTextNode(`──────────────────────────`));
+              _$insert(_el$10, () => "─".repeat(lineWidth()));
               _$effect(_$p => _$setProp(_el$10, "fg", context.theme.text.faint, _$p));
               return _el$10;
             })(), _$createComponent(For, {
               get each() {
-                return snapshot()?.windows ?? [];
+                return windows();
               },
               children: item => _$createComponent(Row, {
-                window: item
+                window: item,
+                get rightWidth() {
+                  return rightWidth();
+                }
               })
             })];
           }
@@ -148,10 +174,10 @@ function Panel(props) {
             return error();
           },
           get children() {
-            var _el$12 = _$createElement("text");
-            _$insert(_el$12, error);
-            _$effect(_$p => _$setProp(_el$12, "fg", context.theme.text.feedback.error.base, _$p));
-            return _el$12;
+            var _el$11 = _$createElement("text");
+            _$insert(_el$11, error);
+            _$effect(_$p => _$setProp(_el$11, "fg", context.theme.text.feedback.error.base, _$p));
+            return _el$11;
           }
         })];
       }
@@ -182,6 +208,7 @@ export default Plugin.define({
     const minutes = Number.isFinite(configured) && configured > 0 ? configured : 2;
     // ±10% jitter so OpenCode instances started together don't poll in lockstep.
     const intervalMs = Math.max(30, minutes * 60) * 1000 * (0.9 + Math.random() * 0.2);
+    resetFormat = context.options.resetFormat === "time" ? "time" : "countdown";
     const [ui, updateUI] = context.storage.store("panel", {
       initial: {
         collapsed: false
@@ -227,7 +254,11 @@ export default Plugin.define({
         run: async () => {
           await poll(true);
           const windows = state().snapshot?.ok ? state().snapshot.windows : [];
-          const rows = windows.map(w => `${w.label} ${Math.round(w.percent)}%`).join(" · ");
+          const rows = windows.map(w => {
+            const reset = resetTime(w.resetsAt, Date.now());
+            const extra = w.detail ?? (reset ? `resets at ${reset}` : "");
+            return `${w.label} ${Math.round(w.percent)}%${extra ? ` · ${extra}` : ""}`;
+          }).join("\n");
           context.ui.toast.show({
             title: "Claude",
             message: [rows, error()].filter(Boolean).join("\n") || "usage unavailable",

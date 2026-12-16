@@ -17,10 +17,10 @@ const [state, setState] = createSignal<State>({})
 const [tick, setTick] = createSignal(Date.now())
 
 const BAR_CELLS = 10
-const LABEL_WIDTH = 5
+const LABEL_WIDTH = 8
 const PERCENT_WIDTH = 3
-const RESET_WIDTH = 5
-const LINE_WIDTH = LABEL_WIDTH + BAR_CELLS + 1 + PERCENT_WIDTH + 1 + 1 + RESET_WIDTH
+/** Set from the `resetFormat` option: "countdown" (4h48m) or "time" (5:10pm). */
+let resetFormat: "countdown" | "time" = "countdown"
 
 /** Colours the whole row once usage reaches the warning or critical threshold. */
 function toneFor(window: UsageWindow, theme: ResolvedTheme) {
@@ -49,6 +49,24 @@ function countdown(resetsAt: string | undefined, now: number): string {
   return `${minutes}m`
 }
 
+/** "5:10pm" today, "Sat 3pm" on a later day. */
+function resetTime(resetsAt: string | undefined, now: number): string {
+  if (!resetsAt) return ""
+  const target = new Date(resetsAt)
+  if (Number.isNaN(target.getTime())) return ""
+  const hours = target.getHours()
+  const minutes = target.getMinutes()
+  const clock = `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}${hours < 12 ? "am" : "pm"}`
+  if (target.toDateString() === new Date(now).toDateString()) return clock
+  return `${target.toLocaleDateString("en-US", { weekday: "short" })} ${clock}`
+}
+
+/** Right-hand column: credit amounts, or the reset in the configured format. */
+function rightText(window: UsageWindow, now: number): string {
+  if (window.detail) return window.detail
+  return resetFormat === "time" ? resetTime(window.resetsAt, now) : countdown(window.resetsAt, now)
+}
+
 function age(fetchedAt: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - fetchedAt) / 1000))
   if (seconds < 45) return ""
@@ -60,12 +78,12 @@ function error(): string | undefined {
   return state().error ?? state().snapshot?.error
 }
 
-function Row(props: { window: UsageWindow }) {
+function Row(props: { window: UsageWindow; rightWidth: number }) {
   const context = usePlugin()
   const theme = () => context.theme
   const filled = () => cells(props.window.percent)
   const bar = () => "█".repeat(filled()) + "░".repeat(BAR_CELLS - filled())
-  const reset = () => countdown(props.window.resetsAt, tick())
+  const right = () => rightText(props.window, tick())
   const tone = () => toneFor(props.window, theme())
   return (
     <box flexDirection="row">
@@ -74,7 +92,7 @@ function Row(props: { window: UsageWindow }) {
       <text fg={tone() ?? theme().text.base}>
         {` ${String(Math.round(props.window.percent)).padStart(PERCENT_WIDTH)}%`}
       </text>
-      <text fg={tone() ?? theme().text.faint}>{` ${reset().padStart(RESET_WIDTH)}`}</text>
+      <text fg={tone() ?? theme().text.faint}>{` ${right().padStart(props.rightWidth)}`}</text>
     </box>
   )
 }
@@ -83,6 +101,9 @@ function Panel(props: { collapsed: boolean; onToggle: () => void }) {
   const context = usePlugin()
   const snapshot = () => state().snapshot
   const fresh = () => (snapshot() ? age(snapshot()!.fetchedAt, tick()) : "")
+  const windows = () => snapshot()?.windows ?? []
+  const rightWidth = () => Math.max(5, ...windows().map((window) => rightText(window, tick()).length))
+  const lineWidth = () => LABEL_WIDTH + BAR_CELLS + 1 + PERCENT_WIDTH + 1 + 1 + rightWidth()
   return (
     <box flexDirection="column">
       <box flexDirection="row" onMouseDown={props.onToggle}>
@@ -92,8 +113,8 @@ function Panel(props: { collapsed: boolean; onToggle: () => void }) {
       </box>
       <Show when={!props.collapsed}>
         <Show when={snapshot()?.ok}>
-          <text fg={context.theme.text.faint}>{"─".repeat(LINE_WIDTH)}</text>
-          <For each={snapshot()?.windows ?? []}>{(item) => <Row window={item} />}</For>
+          <text fg={context.theme.text.faint}>{"─".repeat(lineWidth())}</text>
+          <For each={windows()}>{(item) => <Row window={item} rightWidth={rightWidth()} />}</For>
         </Show>
         <Show when={error()}>
           <text fg={context.theme.text.feedback.error.base}>{error()}</text>
@@ -110,6 +131,7 @@ export default Plugin.define({
     const minutes = Number.isFinite(configured) && configured > 0 ? configured : 2
     // ±10% jitter so OpenCode instances started together don't poll in lockstep.
     const intervalMs = Math.max(30, minutes * 60) * 1000 * (0.9 + Math.random() * 0.2)
+    resetFormat = context.options.resetFormat === "time" ? "time" : "countdown"
 
     const [ui, updateUI] = context.storage.store("panel", { initial: { collapsed: false } })
     const toggle = () =>
@@ -150,7 +172,13 @@ export default Plugin.define({
           run: async () => {
             await poll(true)
             const windows = state().snapshot?.ok ? state().snapshot!.windows : []
-            const rows = windows.map((w) => `${w.label} ${Math.round(w.percent)}%`).join(" · ")
+            const rows = windows
+              .map((w) => {
+                const reset = resetTime(w.resetsAt, Date.now())
+                const extra = w.detail ?? (reset ? `resets at ${reset}` : "")
+                return `${w.label} ${Math.round(w.percent)}%${extra ? ` · ${extra}` : ""}`
+              })
+              .join("\n")
             context.ui.toast.show({
               title: "Claude",
               message: [rows, error()].filter(Boolean).join("\n") || "usage unavailable",

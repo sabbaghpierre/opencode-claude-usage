@@ -11,6 +11,7 @@ const window = {
     label: { type: "string" },
     percent: { type: "number" },
     resetsAt: { type: "string" },
+    detail: { type: "string" },
   },
   required: ["id", "label", "percent"],
 } as const

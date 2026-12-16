@@ -7,7 +7,9 @@
  * Response:  { "five_hour": { "utilization": 55.0, "resets_at": "..." }, "seven_day": {...}, ... }
  *            Windows that do not apply to the plan are null. Newer responses also list
  *            windows in `limits[]` (`kind: "session" | "weekly_all"`), may carry
- *            `percent_precise`, and give colour thresholds in `meter`.
+ *            `percent_precise`, and give colour thresholds in `meter`. Extra credits
+ *            appear in `spend` (money as `amount_minor` + `exponent`) and in the older
+ *            `extra_usage` (minor units + `decimal_places`).
  */
 
 export const USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -18,6 +20,8 @@ export interface UsageWindow {
   /** 0-100. */
   percent: number
   resetsAt?: string
+  /** Shown instead of the reset time, e.g. "$12/$50" for credits. */
+  detail?: string
 }
 
 export interface UsageSnapshot {
@@ -34,8 +38,8 @@ export interface UsageSnapshot {
 }
 
 const WINDOWS = [
-  { id: "five_hour", label: "5h" },
-  { id: "seven_day", label: "wk" },
+  { id: "five_hour", label: "5 hour" },
+  { id: "seven_day", label: "weekly" },
 ] as const
 
 const LIMIT_KINDS: Record<string, (typeof WINDOWS)[number]> = {
@@ -61,6 +65,65 @@ function windowFrom(id: string, label: string, raw: unknown): UsageWindow | unde
   return { id, label, percent, ...(typeof fields?.resets_at === "string" ? { resetsAt: fields.resets_at } : {}) }
 }
 
+interface Money {
+  amount: number
+  currency: string
+}
+
+function numberOr(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function minorToMoney(minor: unknown, exponent: unknown, currency: unknown): Money | undefined {
+  const amount = numberOr(minor)
+  if (amount === undefined) return undefined
+  return {
+    amount: amount / 10 ** (numberOr(exponent) ?? 2),
+    currency: typeof currency === "string" && currency ? currency : "USD",
+  }
+}
+
+function moneyFrom(raw: unknown): Money | undefined {
+  const fields = raw as { amount_minor?: unknown; exponent?: unknown; currency?: unknown } | null | undefined
+  return minorToMoney(fields?.amount_minor, fields?.exponent, fields?.currency)
+}
+
+function formatMoney({ amount, currency }: Money): string {
+  const digits = Number.isInteger(amount) ? 0 : 2
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(amount)
+}
+
+/** Extra credits, only when enabled on the account. */
+function creditsFrom(usage: Record<string, unknown>): UsageWindow | undefined {
+  const spend = usage.spend as { enabled?: unknown; percent?: unknown; used?: unknown; limit?: unknown } | null | undefined
+  const extra = usage.extra_usage as
+    | {
+        is_enabled?: unknown
+        monthly_limit?: unknown
+        used_credits?: unknown
+        utilization?: unknown
+        currency?: unknown
+        decimal_places?: unknown
+      }
+    | null
+    | undefined
+  if (spend?.enabled !== true && extra?.is_enabled !== true) return undefined
+  const used = moneyFrom(spend?.used) ?? minorToMoney(extra?.used_credits, extra?.decimal_places, extra?.currency)
+  const limit = moneyFrom(spend?.limit) ?? minorToMoney(extra?.monthly_limit, extra?.decimal_places, extra?.currency)
+  const percent =
+    numberOr(spend?.percent) ??
+    numberOr(extra?.utilization) ??
+    (used && limit && limit.amount > 0 ? (used.amount / limit.amount) * 100 : undefined)
+  if (percent === undefined) return undefined
+  const detail = used && (limit ? `${formatMoney(used)}/${formatMoney(limit)}` : formatMoney(used))
+  return { id: "credits", label: "credits", percent, ...(detail ? { detail } : {}) }
+}
+
 export function parseUsage(body: unknown, now = Date.now()): UsageSnapshot {
   const usage = (body ?? {}) as Record<string, unknown>
   const found = new Map<string, UsageWindow>()
@@ -80,6 +143,8 @@ export function parseUsage(body: unknown, now = Date.now()): UsageSnapshot {
   if (windows.length === 0) {
     return { ok: false, fetchedAt: now, windows, error: messageOf(body) ?? "usage response had no windows" }
   }
+  const credits = creditsFrom(usage)
+  if (credits) windows.push(credits)
   const meter = usage.meter as { warning?: unknown; critical?: unknown } | null | undefined
   return {
     ok: true,
