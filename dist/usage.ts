@@ -32,6 +32,8 @@ export interface UsageSnapshot {
   /** Colour thresholds from the response's `meter`, in percent. */
   warning?: number
   critical?: number
+  /** Percent below which claude.ai hides a meter (the `compact` option). */
+  showFrom?: number
   /** Failed requests only: HTTP status, and the 429 Retry-After delay. */
   status?: number
   retryAfterMs?: number
@@ -100,7 +102,10 @@ function formatMoney({ amount, currency }: Money): string {
 
 /** Extra credits, only when enabled on the account. */
 function creditsFrom(usage: Record<string, unknown>): UsageWindow | undefined {
-  const spend = usage.spend as { enabled?: unknown; percent?: unknown; used?: unknown; limit?: unknown } | null | undefined
+  const spend = usage.spend as
+    | { enabled?: unknown; percent?: unknown; used?: unknown; limit?: unknown; balance?: unknown }
+    | null
+    | undefined
   const extra = usage.extra_usage as
     | {
         is_enabled?: unknown
@@ -109,18 +114,32 @@ function creditsFrom(usage: Record<string, unknown>): UsageWindow | undefined {
         utilization?: unknown
         currency?: unknown
         decimal_places?: unknown
+        spend_limit_reached?: unknown
       }
     | null
     | undefined
-  if (spend?.enabled !== true && extra?.is_enabled !== true) return undefined
+  // Spent credits can switch `enabled` off; still show the row then.
+  const exhausted = extra?.spend_limit_reached === true
+  if (spend?.enabled !== true && extra?.is_enabled !== true && !exhausted) return undefined
   const used = moneyFrom(spend?.used) ?? minorToMoney(extra?.used_credits, extra?.decimal_places, extra?.currency)
   const limit = moneyFrom(spend?.limit) ?? minorToMoney(extra?.monthly_limit, extra?.decimal_places, extra?.currency)
-  const percent =
-    numberOr(spend?.percent) ??
-    numberOr(extra?.utilization) ??
-    (used && limit && limit.amount > 0 ? (used.amount / limit.amount) * 100 : undefined)
+  const balance = moneyFrom(spend?.balance)
+  const percent = exhausted
+    ? 100
+    : (numberOr(spend?.percent) ??
+      numberOr(extra?.utilization) ??
+      (used && limit && limit.amount > 0 ? (used.amount / limit.amount) * 100 : undefined))
   if (percent === undefined) return undefined
-  const detail = used && (limit ? `${formatMoney(used)}/${formatMoney(limit)}` : formatMoney(used))
+  const detail =
+    used && limit
+      ? `${formatMoney(used)}/${formatMoney(limit)}`
+      : balance
+        ? `${formatMoney(balance)} left`
+        : used
+          ? formatMoney(used)
+          : exhausted
+            ? "limit"
+            : undefined
   return { id: "credits", label: "credits", percent, ...(detail ? { detail } : {}) }
 }
 
@@ -145,7 +164,7 @@ export function parseUsage(body: unknown, now = Date.now()): UsageSnapshot {
   }
   const credits = creditsFrom(usage)
   if (credits) windows.push(credits)
-  const meter = usage.meter as { warning?: unknown; critical?: unknown } | null | undefined
+  const meter = usage.meter as { warning?: unknown; critical?: unknown; show_from?: unknown } | null | undefined
   return {
     ok: true,
     fetchedAt: now,
@@ -153,6 +172,7 @@ export function parseUsage(body: unknown, now = Date.now()): UsageSnapshot {
     // Ignore thresholds that look like fractions rather than percents.
     ...(typeof meter?.warning === "number" && meter.warning > 1 ? { warning: meter.warning } : {}),
     ...(typeof meter?.critical === "number" && meter.critical > 1 ? { critical: meter.critical } : {}),
+    ...(typeof meter?.show_from === "number" && meter.show_from > 1 ? { showFrom: meter.show_from } : {}),
   }
 }
 

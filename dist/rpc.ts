@@ -27,6 +27,7 @@ const output = {
     error: { type: "string" },
     warning: { type: "number" },
     critical: { type: "number" },
+    showFrom: { type: "number" },
   },
   required: ["ok", "fetchedAt", "windows"],
 } as const

@@ -21,13 +21,25 @@ const LABEL_WIDTH = 8;
 const PERCENT_WIDTH = 3;
 /** Set from the `resetFormat` option: "countdown" (4h48m) or "time" (5:10pm). */
 let resetFormat = "countdown";
+/** Set from the `compact` option: hide rows below the response's `meter.show_from`. */
+let compact = false;
+
+/** 0 normal, 1 warning, 2 critical. */
+function levelOf(window, snapshot) {
+  if (window.percent >= (snapshot?.critical ?? 90)) return 2;
+  if (window.percent >= (snapshot?.warning ?? 75)) return 1;
+  return 0;
+}
 
 /** Colours the whole row once usage reaches the warning or critical threshold. */
 function toneFor(window, theme) {
-  const snapshot = state().snapshot;
-  if (window.percent >= (snapshot?.critical ?? 90)) return theme.text.feedback.error.base;
-  if (window.percent >= (snapshot?.warning ?? 75)) return theme.text.feedback.warning.base;
+  const level = levelOf(window, state().snapshot);
+  if (level === 2) return theme.text.feedback.error.base;
+  if (level === 1) return theme.text.feedback.warning.base;
   return undefined;
+}
+function limitName(window) {
+  return window.id === "credits" ? "Credits" : `${window.label.charAt(0).toUpperCase()}${window.label.slice(1)} limit`;
 }
 function cells(percent) {
   return Math.max(0, Math.min(BAR_CELLS, Math.round(percent / 100 * BAR_CELLS)));
@@ -121,7 +133,7 @@ function Panel(props) {
   const context = usePlugin();
   const snapshot = () => state().snapshot;
   const fresh = () => snapshot() ? age(snapshot().fetchedAt, tick()) : "";
-  const windows = () => snapshot()?.windows ?? [];
+  const windows = () => (snapshot()?.windows ?? []).filter(window => !compact || window.percent >= (snapshot()?.showFrom ?? 70));
   const rightWidth = () => Math.max(5, ...windows().map(window => rightText(window, tick()).length));
   const lineWidth = () => LABEL_WIDTH + BAR_CELLS + 1 + PERCENT_WIDTH + 1 + 1 + rightWidth();
   return (() => {
@@ -149,7 +161,7 @@ function Panel(props) {
       get children() {
         return [_$createComponent(Show, {
           get when() {
-            return snapshot()?.ok;
+            return _$memo(() => !!snapshot()?.ok)() && windows().length > 0;
           },
           get children() {
             return [(() => {
@@ -209,6 +221,7 @@ export default Plugin.define({
     // ±10% jitter so OpenCode instances started together don't poll in lockstep.
     const intervalMs = Math.max(30, minutes * 60) * 1000 * (0.9 + Math.random() * 0.2);
     resetFormat = context.options.resetFormat === "time" ? "time" : "countdown";
+    compact = context.options.compact === true;
     const [ui, updateUI] = context.storage.store("panel", {
       initial: {
         collapsed: false
@@ -219,12 +232,35 @@ export default Plugin.define({
     });
     let disposed = false;
 
+    /** Toasts a window crossing into warning/critical, and a limit resetting. */
+    function notifyChanges(before, after) {
+      for (const window of after.windows) {
+        const old = before.windows.find(item => item.id === window.id);
+        const level = levelOf(window, after);
+        if (level > (old ? levelOf(old, before) : 0)) {
+          context.ui.toast.show({
+            title: "Claude",
+            message: `${limitName(window)} at ${Math.round(window.percent)}%`,
+            variant: level === 2 ? "error" : "warning"
+          });
+        } else if (old?.resetsAt && window.percent < old.percent && window.resetsAt !== old.resetsAt) {
+          context.ui.toast.show({
+            title: "Claude",
+            message: `${limitName(window)} reset`,
+            variant: "info"
+          });
+        }
+      }
+    }
+
     /** Reads the live client each call: it changes after a server restart. */
     async function poll(force) {
       try {
         const client = context.client.rpc(ClaudeUsage);
         const result = force ? await client.refresh({}) : await client.usage({});
         if (disposed) return false;
+        const before = state().snapshot;
+        if (result.ok && before?.ok) notifyChanges(before, result);
         // A failure without windows keeps the last good rows on screen.
         setState(previous => ({
           snapshot: result.ok || !previous.snapshot?.ok ? result : previous.snapshot,
